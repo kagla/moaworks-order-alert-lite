@@ -1,0 +1,214 @@
+{
+  "name": "Order Alert Lite — Webhook → Google Sheets → Slack (free sample)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Order Alert Lite (free sample)\n\n**What it does**\n1. Your shop / form / payment tool POSTs an order to the webhook.\n2. `Normalize & Flag` turns any common payload (generic JSON, Shopify, WooCommerce) into one sheet row and marks orders a human must look at.\n3. Every order is appended to the **Orders** tab.\n4. Only the flagged ones ping Slack.\n\n**Setup (about 5 minutes)**\n- Connect **Google Sheets** and **Slack** credentials.\n- Create a tab named `Orders` and paste the header row from `sheet_templates/orders_lite.csv`.\n- Put your spreadsheet ID into `Append to Orders`, and your Slack channel ID into `Notify Ops`.\n- Copy the **Production URL** of `Order Webhook` and point your shop at it.\n\n**Test**\n`curl -X POST <production-url> -H \"Content-Type: application/json\" -d '{\"order_id\":\"T-1001\",\"customer_name\":\"Kim\",\"total\":45000,\"items\":[{\"name\":\"Mug\",\"quantity\":2}]}'`\n\nThis is the free, single-file version of workflow 01. The paid bundle adds five anomaly checks, retries with a failure email, the AI invoice classifier and the support-triage workflow: https://kagla.gumroad.com/l/n8n-sme-automation-bundle",
+        "height": 520,
+        "width": 520,
+        "color": 4
+      },
+      "id": "3f1a0c62-5c1f-4c1e-9a3a-1a1c0f01a001",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -640,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order-alert-lite",
+        "authentication": "none",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "3f1a0c62-5c1f-4c1e-9a3a-1a1c0f01a002",
+      "name": "Order Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6a1d2e34-8f7b-4a55-9c21-0b7c33d2f0a2",
+      "notes": "Entry point. Answers the sender immediately (response mode: on received), so checkout never waits on Sheets or Slack.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "/**\n * NORMALIZE & FLAG (free sample version)\n * ------------------------------------------------------------------\n * Turns a generic JSON / Shopify / WooCommerce order into ONE flat row\n * and marks it REVIEW when a human should look before fulfilment.\n *\n * Tunables\n */\nconst HIGH_VALUE_AMOUNT = 300000; // flag orders at or above this amount\nconst KEEP_RAW = true;           // keep a truncated copy of the payload\n\nconst txt = (v) => (v === undefined || v === null ? '' : String(v).trim());\nconst num = (v) => {\n  const n = Number(String(v ?? '').replace(/[^0-9.\\-]/g, ''));\n  return Number.isFinite(n) ? n : 0;\n};\n\nconst out = [];\n\n$input.all().forEach((item, index) => {\n  const raw = item.json || {};\n  // The Webhook node wraps the request: { headers, params, query, body }\n  const p = raw.body && typeof raw.body === 'object' ? raw.body : raw;\n\n  const orderId = txt(p.order_id ?? p.orderId ?? p.id ?? p.number);\n  const customerName = txt(\n    p.customer_name ??\n      p.customer?.name ??\n      [p.billing?.first_name, p.billing?.last_name].filter(Boolean).join(' '),\n  );\n  const customerEmail = txt(p.customer_email ?? p.email ?? p.customer?.email ?? p.billing?.email);\n  const total = num(p.total ?? p.total_price ?? p.amount);\n  const currency = txt(p.currency ?? 'KRW');\n\n  let lines = Array.isArray(p.items) ? p.items : Array.isArray(p.line_items) ? p.line_items : [];\n  if (!lines.length && (p.qty ?? p.quantity)) {\n    lines = [{ quantity: p.qty ?? p.quantity, name: p.product_name ?? '' }];\n  }\n  const totalQty = lines.reduce((sum, l) => sum + num(l.quantity ?? l.qty ?? 1), 0);\n\n  // Review flags — anything here goes to the Slack branch\n  const flags = [];\n  const missing = [];\n  if (!orderId) missing.push('order_id');\n  if (!total) missing.push('total');\n  if (!customerName && !customerEmail) missing.push('customer');\n  if (missing.length) flags.push('MISSING:' + missing.join('+'));\n  if (total >= HIGH_VALUE_AMOUNT) flags.push('HIGH_VALUE');\n\n  out.push({\n    json: {\n      order_id: orderId || 'MISSING',\n      received_at: new Date().toISOString(),\n      status: flags.length ? 'REVIEW' : 'OK',\n      flags: flags.join('; '),\n      customer_name: customerName,\n      customer_email: customerEmail,\n      total,\n      currency,\n      item_count: lines.length,\n      total_qty: totalQty,\n      top_item: txt(lines[0]?.name ?? lines[0]?.title ?? ''),\n      raw_payload: KEEP_RAW ? JSON.stringify(p).slice(0, 1500) : '',\n    },\n    pairedItem: { item: index },\n  });\n});\n\nreturn out;\n"
+      },
+      "id": "3f1a0c62-5c1f-4c1e-9a3a-1a1c0f01a003",
+      "name": "Normalize & Flag",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "Tunables at the top. NEED HIGH_VALUE_AMOUNT, missing-field checks and raw payload copy are set here.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Orders"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED",
+          "handlingExtraData": "insertInNewColumn"
+        }
+      },
+      "id": "3f1a0c62-5c1f-4c1e-9a3a-1a1c0f01a004",
+      "name": "Append to Orders",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Pick your spreadsheet, keep the tab name Orders. Headers are matched by column name.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7c0b1e6a-1111-4a2b-9a11-1a1c0f01a005",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "REVIEW",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3f1a0c62-5c1f-4c1e-9a3a-1a1c0f01a005",
+      "name": "Needs review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        740,
+        0
+      ],
+      "notes": "true = ping Slack, false = nothing else happens (the order is already in the sheet).",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C0XXXXXXXXX"
+        },
+        "messageType": "text",
+        "text": "=🚨 Order needs a look\n• Order: `{{ $json.order_id }}`\n• Flags: {{ $json.flags || 'none' }}\n• Customer: {{ $json.customer_name || $json.customer_email || 'unknown' }}\n• Total: {{ $json.total }} {{ $json.currency }}",
+        "otherOptions": {}
+      },
+      "id": "3f1a0c62-5c1f-4c1e-9a3a-1a1c0f01a006",
+      "name": "Notify Ops",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        980,
+        -140
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "notes": "Placeholder channel: replace with your own channel ID — right-click a channel → Copy link → the C0… part.",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Order Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Flag",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Flag": {
+      "main": [
+        [
+          {
+            "node": "Append to Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Orders": {
+      "main": [
+        [
+          {
+            "node": "Needs review?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs review?": {
+      "main": [
+        [
+          {
+            "node": "Notify Ops",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
